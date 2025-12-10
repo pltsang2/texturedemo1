@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>iPad 毛毛製造機</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            /* 背景色：淺米色，讓深色毛髮更突出 */
+            background-color: #F5F5DC; 
+            touch-action: none; 
+        }
+
+        canvas {
+            display: block;
+            cursor: crosshair;
+        }
+
+        /* 開始按鈕遮罩 */
+        #start-overlay {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100vw; height: 100vh;
+            background: rgba(139, 69, 19, 0.9); /*改為深棕色背景 */
+            z-index: 100;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            color: white;
+            font-family: "微軟正黑體", sans-serif;
+            text-align: center;
+        }
+        
+        #start-overlay h1 { font-size: 40px; margin-bottom: 20px; }
+        #start-overlay p { font-size: 24px; }
+
+        /* 重置按鈕 */
+        #reset-btn {
+            position: absolute;
+            bottom: 30px; right: 30px;
+            padding: 20px 40px;
+            font-size: 24px;
+            background: #8B4513; /* 深棕色按鈕 */
+            color: white;
+            border: 4px solid #DEB887; /* 淺棕色邊框 */
+            border-radius: 50px;
+            z-index: 50;
+            display: none;
+            cursor: pointer;
+            font-family: "微軟正黑體", sans-serif;
+            box-shadow: 0 4px 8px rgba(0,0,0,0.3);
+        }
+    </style>
+</head>
+<body>
+
+    <div id="start-overlay">
+        <div>
+            <h1>毛毛製造機</h1>
+            <p>點擊畫面，用眼神種出毛髮！</p>
+            <p style="font-size: 18px; color: #ffcc99;">(請確認 iPad 眼動游標已開啟)</p>
+        </div>
+    </div>
+
+    <canvas id="fur-canvas"></canvas>
+    <button id="reset-btn">清除毛髮</button>
+
+    <script>
+        const canvas = document.getElementById('fur-canvas');
+        const ctx = canvas.getContext('2d');
+        const startOverlay = document.getElementById('start-overlay');
+        const resetBtn = document.getElementById('reset-btn');
+        
+        // 毛髮顏色調色盤 (深棕到淺棕)
+        const furColors = ['#5D2906', '#8B4513', '#A0522D', '#CD853F', '#D2691E'];
+
+        // --- 音效設定 (Web Audio API) ---
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        let noiseBuffer = null;
+
+        // 預先產生 1 秒鐘的噪音素材
+        function createNoiseBuffer() {
+            const bufferSize = audioCtx.sampleRate * 1.0; 
+            const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+            const data = buffer.getChannelData(0);
+            for (let i = 0; i < bufferSize; i++) {
+                // 產生白噪音
+                data[i] = Math.random() * 2 - 1;
+            }
+            noiseBuffer = buffer;
+        }
+
+        // 播放柔軟的刷毛聲
+        let lastSoundTime = 0;
+        function playBrushSound() {
+            const now = audioCtx.currentTime;
+            // 限制觸發頻率，避免聲音重疊太嚴重
+            if (now - lastSoundTime < 0.08) return;
+            lastSoundTime = now;
+
+            const noiseSource = audioCtx.createBufferSource();
+            noiseSource.buffer = noiseBuffer;
+            noiseSource.loop = true; // 讓聲音稍微持續一點
+
+            // 關鍵：加入「低通濾波器」(Low-pass Filter)
+            // 這會把尖銳的高音濾掉，讓聲音變悶、變軟
+            const filter = audioCtx.createBiquadFilter();
+            filter.type = 'lowpass';
+            filter.frequency.value = 500; // 數值越低聲音越悶 (Hz)
+
+            const gainNode = audioCtx.createGain();
+            // 設定音量變化：快速淡入，然後慢慢淡出
+            gainNode.gain.setValueAtTime(0, now);
+            gainNode.gain.linearRampToValueAtTime(0.15, now + 0.05); // 最大音量
+            gainNode.gain.exponentialRampToValueAtTime(0.01, now + 0.3); // 淡出時間
+
+            // 連接線路：噪音源 -> 濾波器 -> 音量控制 -> 喇叭
+            noiseSource.connect(filter);
+            filter.connect(gainNode);
+            gainNode.connect(audioCtx.destination);
+            
+            noiseSource.start(now);
+            noiseSource.stop(now + 0.35); // 停止播放
+        }
+
+        // --- 畫布與繪圖邏輯 ---
+        function initCanvas() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+            // 清空畫布即可，背景由 body CSS 決定
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+        }
+
+        // 核心：繪製毛髮的函數
+        function drawFur(x, y) {
+            // 每次游標移動時，繪製多少根毛髮？(數字越大越濃密，但效能需求越高)
+            const hairsPerStroke = 15; 
+            // 筆刷散佈半徑 (毛髮會在這個範圍內隨機長出)
+            const spreadRadius = 40; 
+
+            for (let i = 0; i < hairsPerStroke; i++) {
+                ctx.beginPath();
+                
+                // 1. 隨機決定起點 (在游標周圍)
+                const startX = x + (Math.random() - 0.5) * spreadRadius * 2;
+                const startY = y + (Math.random() - 0.5) * spreadRadius * 2;
+
+                // 2. 隨機決定毛髮長度和角度
+                const length = 20 + Math.random() * 30; // 長度 20-50px
+                // 讓毛髮稍微有些一致的方向性，看起來比較順 (這裡設定大致向下)
+                // Math.PI/2 是正下方，加上一些隨機偏移
+                const angle = (Math.PI / 2) + (Math.random() - 0.5) * 1.5; 
+                
+                const endX = startX + Math.cos(angle) * length;
+                const endY = startY + Math.sin(angle) * length;
+
+                // 3. 繪製線條
+                ctx.moveTo(startX, startY);
+                
+                // 使用二次貝茲曲線讓毛髮稍微彎曲，比較自然
+                // 控制點在起點和終點之間隨機偏移
+                const cpX = (startX + endX) / 2 + (Math.random() - 0.5) * 20;
+                const cpY = (startY + endY) / 2;
+                ctx.quadraticCurveTo(cpX, cpY, endX, endY);
+
+                // 4. 設定樣式
+                // 隨機挑選一種棕色
+                ctx.strokeStyle = furColors[Math.floor(Math.random() * furColors.length)];
+                // 隨機粗細
+                ctx.lineWidth = 1 + Math.random() * 2.5;
+                ctx.lineCap = 'round'; // 線條末端是圓的
+                ctx.stroke();
+            }
+            
+            playBrushSound();
+        }
+
+        // --- 事件監聽 ---
+        initCanvas();
+        createNoiseBuffer();
+
+        startOverlay.addEventListener('click', () => {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            startOverlay.style.display = 'none';
+            resetBtn.style.display = 'block';
+        });
+
+        // 使用 pointermove 來同時支援滑鼠和觸控/眼動游標
+        canvas.addEventListener('pointermove', function(e) {
+            e.preventDefault(); 
+            // iPad 有時會有多點觸控，我們只取第一個觸控點
+            let x = e.clientX;
+            let y = e.clientY;
+            if (e.getCoalescedEvents) {
+                 const events = e.getCoalescedEvents();
+                 if(events.length > 0) {
+                     x = events[0].clientX;
+                     y = events[0].clientY;
+                 }
+            }
+            drawFur(x, y);
+        });
+
+        resetBtn.addEventListener('click', () => {
+            // 清除畫布，重新開始
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+        });
+
+        window.addEventListener('resize', initCanvas);
+
+    </script>
+</body>
+</html>
